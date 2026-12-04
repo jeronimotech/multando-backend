@@ -321,7 +321,11 @@ async def social_login(
         user = result.scalar_one_or_none()
 
         if user:
-            # Link existing email account to Google
+            # Link existing email account to Google. Google proved ownership
+            # of the email; signup never verifies emails, so drop any
+            # password set before this first link (pre-registration hijack).
+            if user.provider_id is None:
+                user.password_hash = None
             user.provider_id = user_info.google_id
             if user_info.picture_url and not user.avatar_url:
                 user.avatar_url = user_info.picture_url
@@ -425,9 +429,18 @@ async def refresh_token(
     from app.core.security import decode_access_token
     from uuid import UUID
 
-    # Decode and validate refresh token
+    from app.core.redis import is_token_blacklisted
+
+    # Decode and validate refresh token. Only first-party refresh tokens are
+    # accepted: an access token or a (scoped) OAuth token must not be
+    # exchangeable for a full first-party session.
     token_data = decode_access_token(data.refresh_token)
-    if token_data is None or token_data.sub is None:
+    if (
+        token_data is None
+        or token_data.sub is None
+        or token_data.type != "refresh"
+        or await is_token_blacklisted(data.refresh_token)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",

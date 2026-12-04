@@ -19,6 +19,10 @@ class TokenData(BaseModel):
 
     sub: str | None = None
     exp: datetime | None = None
+    # None for first-party access tokens; "refresh", "oauth" or
+    # "oauth_refresh" otherwise.
+    type: str | None = None
+    scope: str | None = None
 
 
 class Token(BaseModel):
@@ -109,7 +113,12 @@ def decode_access_token(token: str) -> TokenData | None:
         subject: str | None = payload.get("sub")
         if subject is None:
             return None
-        return TokenData(sub=subject, exp=payload.get("exp"))
+        return TokenData(
+            sub=subject,
+            exp=payload.get("exp"),
+            type=payload.get("type"),
+            scope=payload.get("scope"),
+        )
     except JWTError:
         return None
 

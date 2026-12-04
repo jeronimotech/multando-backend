@@ -22,6 +22,88 @@ from app.services.auth import AuthService
 # HTTP Bearer security scheme
 security = HTTPBearer()
 
+# Token types that may authenticate an API request. Refresh tokens
+# ("refresh", "oauth_refresh") are only accepted by the refresh endpoints.
+_ACCESS_TOKEN_TYPES = (None, "access", "oauth")
+
+# What a third-party OAuth access token may do, per granted scope:
+# scope -> list of (HTTP method, path prefix). Anything not listed is
+# refused for OAuth tokens (wallet, withdrawals, profile changes, admin...).
+_API = "/api/v1"
+OAUTH_SCOPE_RULES: dict[str, list[tuple[str, str]]] = {
+    "reports:read": [
+        ("GET", f"{_API}/reports"),
+        ("GET", f"{_API}/users/me/reports"),
+    ],
+    "reports:create": [
+        ("POST", f"{_API}/reports"),
+        ("POST", f"{_API}/uploads/presign"),
+        ("POST", f"{_API}/evidence/secure-upload"),
+    ],
+    "infractions:read": [
+        ("GET", f"{_API}/infractions"),
+        ("GET", f"{_API}/vehicle-types"),
+    ],
+    "users:read": [
+        ("GET", f"{_API}/users/me"),
+        ("GET", f"{_API}/auth/me"),
+    ],
+    "balance:read": [
+        ("GET", f"{_API}/blockchain/balance"),
+        ("GET", f"{_API}/blockchain/transactions"),
+        ("GET", f"{_API}/wallet/info"),
+    ],
+}
+
+
+def oauth_scope_allows(scope: str | None, method: str, path: str) -> bool:
+    """True if an OAuth token with ``scope`` may call ``method path``."""
+    granted = [s.strip() for s in (scope or "").replace(" ", ",").split(",") if s.strip()]
+    for name in granted:
+        for rule_method, prefix in OAUTH_SCOPE_RULES.get(name, []):
+            if method == rule_method and (path == prefix or path.startswith(prefix + "/")):
+                return True
+    return False
+
+
+async def _user_from_jwt(
+    token: str,
+    db: AsyncSession,
+    request: Request | None,
+    *,
+    require_active: bool = True,
+) -> User | None:
+    """Resolve a bearer JWT to a user, or None.
+
+    Rejects blacklisted (logged-out) tokens, refresh tokens, OAuth tokens
+    used outside their granted scopes, and inactive accounts.
+    """
+    from app.core.redis import is_token_blacklisted
+
+    if await is_token_blacklisted(token):
+        return None
+
+    token_data = decode_access_token(token)
+    if token_data is None or token_data.sub is None:
+        return None
+    if token_data.type not in _ACCESS_TOKEN_TYPES:
+        return None
+    if token_data.type == "oauth":
+        if request is None or not oauth_scope_allows(
+            token_data.scope, request.method, request.url.path
+        ):
+            return None
+
+    try:
+        user_id = UUID(token_data.sub)
+    except ValueError:
+        return None
+
+    user = await AuthService(db).get_user_by_id(user_id)
+    if user is None or (require_active and not user.is_active):
+        return None
+    return user
+
 
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
@@ -51,18 +133,31 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    # Check for SDK API key auth (X-API-Key header)
-    api_key_header = request.headers.get("X-API-Key", "") if request else ""
-    if api_key_header and api_key_header.startswith("mult_"):
-        from app.services.api_key import ApiKeyService
+    # Note: an SDK ``X-API-Key`` identifies the partner app, never a user.
+    # It used to authenticate as the key's owner, which let anyone holding
+    # a key embedded in a mobile app take over the owner's account (and
+    # replaced every SDK end user's identity with the owner's).
 
-        api_key_service = ApiKeyService(db)
-        api_key_record = await api_key_service.validate_key(api_key_header)
-        if api_key_record:
-            auth_service = AuthService(db)
-            user = await auth_service.get_user_by_id(api_key_record.user_id)
+    token = credentials.credentials
+
+    # Service account auth: chatbot uses API key + X-On-Behalf-Of header
+    chatbot_key = getattr(settings, "CHATBOT_API_KEY", "")
+    if chatbot_key and token == chatbot_key and request:
+        phone = request.headers.get("X-On-Behalf-Of", "")
+        if phone:
+            result = await db.execute(
+                select(User).where(User.phone_number == phone)
+            )
+            user = result.scalar_one_or_none()
             if user:
                 return user
+        raise credentials_exception
+
+    user = await _user_from_jwt(token, db, request, require_active=False)
+    if user is None:
+        raise credentials_exception
+
+    return user
 
     token = credentials.credentials
 
@@ -133,6 +228,7 @@ async def get_current_active_user(
 async def get_optional_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
     db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
 ) -> User | None:
     """Optionally get the current user if authenticated.
 
@@ -149,17 +245,10 @@ async def get_optional_user(
     if credentials is None:
         return None
 
-    token_data = decode_access_token(credentials.credentials)
-    if token_data is None or token_data.sub is None:
-        return None
-
-    try:
-        user_id = UUID(token_data.sub)
-    except ValueError:
-        return None
-
-    auth_service = AuthService(db)
-    return await auth_service.get_user_by_id(user_id)
+    # Same checks as get_current_user (blacklist, token type, OAuth scope,
+    # active account), so a logged-out or deactivated authority no longer
+    # gets privileged views on public endpoints.
+    return await _user_from_jwt(credentials.credentials, db, request)
 
 
 # Type aliases for dependency injection

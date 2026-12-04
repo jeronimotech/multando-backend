@@ -23,7 +23,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentUser, DbSession
 from app.api.v1.reports import _build_report_detail, _load_record_submission
-from app.models import AuthorityUser, Report, ReportStatus, User
+from app.models import Authority, AuthorityUser, Report, ReportStatus, User
 from app.models.enums import UserRole
 from app.schemas.authority_review import (
     AuthorityApproveRequest,
@@ -56,6 +56,38 @@ async def _require_authority_role(user: User, db: AsyncSession) -> User:
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Authority access required",
     )
+
+
+async def _authority_city_scope(user: User, db: AsyncSession) -> set[int] | None:
+    """Cities whose reports this user may review; None means all cities.
+
+    Platform admins, and users with the global AUTHORITY role but no team
+    membership, are unrestricted, as is anyone on a national authority
+    (``Authority.city_id`` is NULL). Everyone else is limited to the cities
+    of the authorities they belong to.
+    """
+    if user.role == UserRole.ADMIN:
+        return None
+    result = await db.execute(
+        select(Authority.city_id)
+        .join(AuthorityUser, AuthorityUser.authority_id == Authority.id)
+        .where(AuthorityUser.user_id == user.id)
+    )
+    city_ids = [row[0] for row in result.all()]
+    if not city_ids:
+        return None if user.role == UserRole.AUTHORITY else set()
+    if any(c is None for c in city_ids):
+        return None
+    return set(city_ids)
+
+
+def _ensure_report_in_scope(report: Report, scope: set[int] | None) -> None:
+    if scope is not None and report.city_id not in scope:
+        # 404 rather than 403: don't confirm the report exists.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +134,9 @@ async def get_review_queue(
     base_where = [Report.status.in_(statuses)]
     if city_id is not None:
         base_where.append(Report.city_id == city_id)
+    scope = await _authority_city_scope(current_user, db)
+    if scope is not None:
+        base_where.append(Report.city_id.in_(scope))
 
     # Count
     count_stmt = select(func.count()).select_from(Report).where(*base_where)
@@ -192,6 +227,7 @@ async def approve_report(
     await _require_authority_role(current_user, db)
 
     report = await _load_report_for_authority(db, report_id)
+    _ensure_report_in_scope(report, await _authority_city_scope(current_user, db))
 
     if report.status not in (
         ReportStatus.COMMUNITY_VERIFIED,
@@ -245,6 +281,7 @@ async def authority_reject(
     await _require_authority_role(current_user, db)
 
     report = await _load_report_for_authority(db, report_id)
+    _ensure_report_in_scope(report, await _authority_city_scope(current_user, db))
 
     if report.status not in (
         ReportStatus.COMMUNITY_VERIFIED,
