@@ -42,11 +42,18 @@ async def _resolve_report(report_id: str, db):
 )
 async def get_sdm_submission(
     report_id: str,
+    current_user: CurrentUser,
     db: DbSession,
 ) -> SDMSubmissionResponse:
-    """Return the SDMSubmission linked to the report."""
+    """Return the SDMSubmission linked to the report.
+
+    Reporter and authorities only: the pre-fill URL carries the plate,
+    exact address and evidence links.
+    """
+    from app.api.v1.reports import _viewer_can_see_reporter
+
     report = await _resolve_report(report_id, db)
-    if not report:
+    if not report or not await _viewer_can_see_reporter(current_user, report, db):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Report not found",
@@ -155,10 +162,11 @@ async def get_sdm_prefill(
     db: DbSession,
 ) -> SDMPrefillResponse:
     """Generate a pre-filled SDM form URL for manual submission."""
+    from app.api.v1.reports import _viewer_can_see_reporter
     from app.integrations.sdm_bogota import SDMBogotaService
 
     report = await _resolve_report(report_id, db)
-    if not report:
+    if not report or not await _viewer_can_see_reporter(current_user, report, db):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Report not found",

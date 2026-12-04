@@ -316,7 +316,7 @@ async def get_public_leaderboard(
         cities = await _cities_for_plate(db, plate, city_id=city_id, cutoff=cutoff)
         entries.append(
             PublicLeaderboardEntry(
-                plate=plate,
+                plate=_mask_plate(plate),
                 verified_reports=row["verified_reports"],
                 last_reported_at=row["last_reported_at"],
                 top_infraction=top_infraction,

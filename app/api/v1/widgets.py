@@ -91,6 +91,9 @@ async def reports_map_widget(
         default="pending,community_verified,authority_review,approved",
         alias="status",
         description="Comma-separated statuses to include (default excludes rejected).",
+        # Interpolated into an inline <script>: only allow status slugs.
+        pattern=r"^[a-z_]+(,[a-z_]+)*$",
+        max_length=200,
     ),
     primary_color: str = Query(
         default="e63946",
@@ -177,6 +180,8 @@ async def reports_map_widget(
     # Respect X-Forwarded-Proto from Railway's edge proxy (defaults to HTTPS
     # in production so the widget doesn't hit mixed-content blocks).
     forwarded_proto = request.headers.get("x-forwarded-proto")
+    if forwarded_proto not in ("http", "https"):
+        forwarded_proto = None
     scheme = forwarded_proto or ("https" if request.url.hostname not in ("localhost", "127.0.0.1") else request.url.scheme)
     host = request.url.hostname
     port = request.url.port

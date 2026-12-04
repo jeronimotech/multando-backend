@@ -7,6 +7,8 @@ and wallet linking.
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from app.core.rate_limit import LOGIN_LIMIT, REFRESH_LIMIT, REGISTER_LIMIT, limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DbSession
@@ -147,7 +149,9 @@ def _create_tokens(user_id: str) -> TokenResponse:
     summary="Register a new user",
     description="Create a new user account with email, username, and password.",
 )
+@limiter.limit(REGISTER_LIMIT)
 async def register(
+    request: Request,
     data: RegisterRequest,
     db: DbSession,
 ) -> TokenResponse:
@@ -185,7 +189,9 @@ async def register(
     summary="Authenticate user",
     description="Authenticate with email and password to receive access tokens.",
 )
+@limiter.limit(LOGIN_LIMIT)
 async def login(
+    request: Request,
     data: LoginRequest,
     db: DbSession,
 ) -> TokenResponse:
@@ -229,7 +235,9 @@ async def login(
     description="Authenticate using a social provider (Google). "
     "Send either an authorization code (web) or an ID token (mobile).",
 )
+@limiter.limit(LOGIN_LIMIT)
 async def social_login(
+    request: Request,
     provider: str,
     body: SocialLoginRequest,
     db: DbSession,
@@ -394,7 +402,9 @@ async def social_login(
     summary="Refresh access token",
     description="Exchange a refresh token for a new access token.",
 )
+@limiter.limit(REFRESH_LIMIT)
 async def refresh_token(
+    request: Request,
     data: RefreshRequest,
     db: DbSession,
 ) -> TokenResponse:

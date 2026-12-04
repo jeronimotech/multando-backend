@@ -22,6 +22,10 @@ from app.models.wallet import CustodialWallet, HotWalletLedger, WithdrawalReques
 from app.schemas.wallet import WalletInfoResponse, WithdrawalLimitsResponse
 
 
+
+# Wrong OTP guesses allowed per withdrawal before it is locked.
+OTP_MAX_ATTEMPTS = 5
+
 class WalletService:
     """Service for custodial wallet operations.
 
@@ -399,9 +403,26 @@ class WalletService:
         ):
             raise ValueError("Verification code has expired")
 
-        # Check code
-        if withdrawal.verification_code != code:
+        # Check code (max OTP_MAX_ATTEMPTS tries per withdrawal). The counter
+        # lives in Redis because a failed attempt rolls back the DB session.
+        import hmac
+
+        from app.core.redis import get_redis
+
+        redis_client = await get_redis()
+        attempts_key = f"withdrawal_otp_attempts:{withdrawal.id}"
+        attempts = int(await redis_client.get(attempts_key) or 0)
+        if attempts >= OTP_MAX_ATTEMPTS:
+            raise ValueError(
+                "Too many invalid attempts. Cancel this withdrawal and request a new one."
+            )
+        if not withdrawal.verification_code or not hmac.compare_digest(
+            withdrawal.verification_code, str(code)
+        ):
+            await redis_client.incr(attempts_key)
+            await redis_client.expire(attempts_key, 24 * 3600)
             raise ValueError("Invalid verification code")
+        await redis_client.delete(attempts_key)
 
         # Advance to PENDING for processing
         withdrawal.status = WithdrawalStatus.PENDING

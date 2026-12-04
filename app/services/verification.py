@@ -119,6 +119,8 @@ class VerificationService:
         if report.reporter_id == verifier_id:
             raise ValueError("You cannot verify your own report")
 
+        await self._ensure_single_vote(report_id, verifier_id)
+
         # Record the vote and recompute confidence.
         report.verification_count = (report.verification_count or 0) + 1
         report.verifier_id = verifier_id
@@ -258,6 +260,8 @@ class VerificationService:
         if report.reporter_id == verifier_id:
             raise ValueError("You cannot reject your own report")
 
+        await self._ensure_single_vote(report_id, verifier_id)
+
         # Record the rejection vote and recompute confidence.
         report.rejection_count = (report.rejection_count or 0) + 1
         report.verifier_id = verifier_id
@@ -363,6 +367,29 @@ class VerificationService:
                 event_type,
                 exc_info=True,
             )
+
+    async def _ensure_single_vote(self, report_id: UUID, user_id: UUID) -> None:
+        """Allow one community vote (verify OR reject) per user per report.
+
+        Locks the report row first so concurrent votes from the same user
+        are serialised, then looks for the VERIFICATION_DONE activity that
+        every vote records.
+        """
+        await self.db.execute(
+            select(Report.id).where(Report.id == report_id).with_for_update()
+        )
+        existing = await self.db.execute(
+            select(Activity.id)
+            .where(
+                Activity.user_id == user_id,
+                Activity.type == ActivityType.VERIFICATION_DONE,
+                Activity.reference_type == "report",
+                Activity.reference_id == str(report_id),
+            )
+            .limit(1)
+        )
+        if existing.scalar_one_or_none() is not None:
+            raise ValueError("You have already voted on this report")
 
     async def _get_report(self, report_id: UUID) -> Report | None:
         """Get a report by ID with all relationships loaded.

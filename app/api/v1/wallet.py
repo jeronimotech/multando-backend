@@ -7,6 +7,8 @@ including wallet info, mode switching, withdrawals, and limits.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from app.core.rate_limit import OTP_LIMIT, limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, get_db
@@ -152,7 +154,9 @@ async def create_withdrawal(
 
 
 @router.post("/withdraw/verify", response_model=WithdrawalResponse)
+@limiter.limit(OTP_LIMIT)
 async def verify_withdrawal(
+    request: Request,
     body: WithdrawalVerifyRequest,
     current_user: CurrentUser,
     db: AsyncSession = Depends(get_db),

@@ -10,6 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sess
 from app.core.database import Base, get_db
 from app.main import app
 
+# Tests share one client IP; per-route rate limits would trip them.
+app.state.limiter.enabled = False
+
 
 # Test database URL - use SQLite for testing
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"

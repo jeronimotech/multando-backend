@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import AdminUser, get_db
 from app.models import Authority
 from app.models.enums import ReportStatus
 from app.schemas.authority import (
@@ -57,13 +57,15 @@ async def get_authority_from_api_key(
     response_model=AuthorityCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new authority",
-    description="Register a new authority. Returns API key (save it, shown only once).",
+    description="Register a new authority (admin only). Returns API key (save it, shown only once).",
 )
 async def register_authority(
     data: AuthorityCreate,
+    _admin: AdminUser,
     db: AsyncSession = Depends(get_db),
 ) -> AuthorityCreatedResponse:
-    """Register a new authority.
+    """Register a new authority. Admin only: an authority API key can read
+    every report in its jurisdiction (plates and exact locations).
 
     Args:
         data: Authority creation data.
