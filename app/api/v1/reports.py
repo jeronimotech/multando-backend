@@ -39,15 +39,49 @@ from app.services.report import ReportService
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-def _build_location_schema(report) -> LocationSchema:
-    """Build a LocationSchema from a report model."""
+# Public (non-privileged) viewers only get coordinates rounded to 3
+# decimals (~110 m), enough for a map but not to pinpoint where a reporter
+# stood or to track a vehicle.
+PUBLIC_COORD_DECIMALS = 3
+
+
+def _coarse(value: float | None) -> float | None:
+    return round(value, PUBLIC_COORD_DECIMALS) if value is not None else None
+
+
+def _build_location_schema(report, *, precise: bool = True) -> LocationSchema:
+    """Build a LocationSchema from a report model.
+
+    When ``precise`` is False the coordinates are rounded and the street
+    address is dropped (privacy redaction for non-privileged viewers).
+    """
+    if precise:
+        return LocationSchema(
+            lat=report.latitude,
+            lon=report.longitude,
+            address=report.location_address,
+            city=report.location_city,
+            country=report.location_country,
+        )
     return LocationSchema(
-        lat=report.latitude,
-        lon=report.longitude,
-        address=report.location_address,
+        lat=_coarse(report.latitude),
+        lon=_coarse(report.longitude),
+        address=None,
         city=report.location_city,
         country=report.location_country,
     )
+
+
+async def _is_privileged(viewer: User | None, db) -> bool:
+    """True for authority/admin roles or members of an authority team."""
+    if viewer is None:
+        return False
+    if viewer.role in (UserRole.AUTHORITY, UserRole.ADMIN):
+        return True
+    result = await db.execute(
+        select(AuthorityUser.id).where(AuthorityUser.user_id == viewer.id).limit(1)
+    )
+    return result.scalar_one_or_none() is not None
 
 
 def _build_infraction_response(infraction) -> InfractionResponse:
@@ -120,16 +154,20 @@ def _build_evidence_response(evidence) -> EvidenceResponse:
     )
 
 
-def _build_report_summary(report) -> ReportSummary:
-    """Build a ReportSummary from a report model."""
+def _build_report_summary(report, *, redact: bool = False) -> ReportSummary:
+    """Build a ReportSummary from a report model.
+
+    With ``redact=True`` the plate and street address are removed and the
+    coordinates are coarsened (for anonymous / third-party viewers).
+    """
     return ReportSummary(
         id=report.id,
         short_id=report.short_id,
         status=SchemaReportStatus(report.status.value),
-        vehicle_plate=report.vehicle_plate,
+        vehicle_plate=None if redact else report.vehicle_plate,
         vehicle_type=_build_vehicle_type_response(report.vehicle_type),
         infraction=_build_infraction_response(report.infraction),
-        location=_build_location_schema(report),
+        location=_build_location_schema(report, precise=not redact),
         created_at=report.created_at,
     )
 
@@ -152,12 +190,7 @@ async def _viewer_can_see_reporter(
         return False
     if viewer.id == report.reporter_id:
         return True
-    if viewer.role in (UserRole.AUTHORITY, UserRole.ADMIN):
-        return True
-    result = await db.execute(
-        select(AuthorityUser.id).where(AuthorityUser.user_id == viewer.id).limit(1)
-    )
-    return result.scalar_one_or_none() is not None
+    return await _is_privileged(viewer, db)
 
 
 def _build_report_detail(
@@ -166,6 +199,7 @@ def _build_report_detail(
     *,
     include_reporter_identity: bool = True,
     include_rejection_warning: bool = False,
+    include_plate_and_evidence: bool = True,
 ) -> ReportDetail:
     """Build a ReportDetail from a report model.
 
@@ -179,8 +213,17 @@ def _build_report_detail(
         include_rejection_warning: When True, populate
             ``rejection_rate_warning`` from the reporter's counters.
             Only authority viewers should see this.
+        include_plate_and_evidence: When False, the plate and evidence
+            URLs are removed too (anonymous viewers).
+
+    Non-privileged viewers (``include_reporter_identity=False``) also get a
+    coarse location, no street address, no reporter display name, no
+    RECORD submission data and no authority notes.
     """
-    record_submission_response = build_record_submission_response(record_submission)
+    full = include_reporter_identity
+    record_submission_response = (
+        build_record_submission_response(record_submission) if full else None
+    )
     record_screenshots = (
         record_submission_response.screenshots if record_submission_response else []
     )
@@ -190,7 +233,7 @@ def _build_report_detail(
         reporter_obj.display_name
         or reporter_obj.username
         or ""
-    ) if reporter_obj else None
+    ) if (reporter_obj and full) else None
     reporter_public = (
         _build_user_public(reporter_obj)
         if include_reporter_identity and reporter_obj is not None
@@ -206,16 +249,22 @@ def _build_report_detail(
         id=report.id,
         short_id=report.short_id,
         status=SchemaReportStatus(report.status.value),
-        vehicle_plate=report.vehicle_plate,
+        vehicle_plate=report.vehicle_plate if include_plate_and_evidence else None,
         vehicle_type=_build_vehicle_type_response(report.vehicle_type),
         infraction=_build_infraction_response(report.infraction),
-        location=_build_location_schema(report),
+        location=_build_location_schema(report, precise=full),
         created_at=report.created_at,
         reporter=reporter_public,
         reporter_display_name=reporter_display,
         rejection_rate_warning=rejection_warning,
-        verifier=_build_user_public(report.verifier) if report.verifier else None,
-        evidences=[_build_evidence_response(e) for e in report.evidences],
+        verifier=(
+            _build_user_public(report.verifier) if (report.verifier and full) else None
+        ),
+        evidences=(
+            [_build_evidence_response(e) for e in report.evidences]
+            if include_plate_and_evidence
+            else []
+        ),
         verified_at=report.verified_at,
         on_chain=report.on_chain,
         tx_signature=report.tx_signature,
@@ -233,7 +282,7 @@ def _build_report_detail(
         confidence_factors=getattr(report, "confidence_factors", None),
         authority_validator_id=getattr(report, "authority_validator_id", None),
         authority_validated_at=getattr(report, "authority_validated_at", None),
-        authority_notes=getattr(report, "authority_notes", None),
+        authority_notes=getattr(report, "authority_notes", None) if full else None,
         verification_count=getattr(report, "verification_count", 0) or 0,
         rejection_count=getattr(report, "rejection_count", 0) or 0,
     )
@@ -302,6 +351,7 @@ async def create_report(
 )
 async def list_reports(
     db: DbSession,
+    viewer: OptionalUser,
     page: int = Query(default=1, ge=1, description="Page number"),
     page_size: int = Query(default=20, ge=1, le=100, description="Items per page"),
     status: SchemaReportStatus | None = Query(default=None, description="Filter by status"),
@@ -338,8 +388,16 @@ async def list_reports(
         city=city,
     )
 
+    privileged = await _is_privileged(viewer, db)
+    viewer_id = viewer.id if viewer else None
+
     return ReportList(
-        items=[_build_report_summary(r) for r in reports],
+        items=[
+            _build_report_summary(
+                r, redact=not (privileged or r.reporter_id == viewer_id)
+            )
+            for r in reports
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -376,8 +434,8 @@ async def get_report_markers(
         markers.append({
             "id": str(r.id),
             "shortId": r.short_id or "",
-            "latitude": r.latitude,
-            "longitude": r.longitude,
+            "latitude": _coarse(r.latitude),
+            "longitude": _coarse(r.longitude),
             "infraction": infraction.name_en if infraction else "",
             "infractionEs": infraction.name_es if infraction else "",
             "status": r.status.value if hasattr(r.status, 'value') else r.status,
@@ -406,6 +464,19 @@ async def get_evidence_url(
     result = await db.execute(select(Evidence).where(Evidence.id == evidence_id))
     evidence = result.scalar_one_or_none()
     if not evidence:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+
+    # Only the reporter, authorities, or peers verifying a still-open report
+    # may fetch evidence.
+    from app.models import Report
+
+    report = await db.get(Report, evidence.report_id)
+    allowed = report is not None and (
+        report.reporter_id == current_user.id
+        or report.status in (ReportStatus.PENDING,)
+        or await _is_privileged(current_user, db)
+    )
+    if not allowed:
         raise HTTPException(status_code=404, detail="Evidence not found")
 
     url = evidence.url
@@ -468,6 +539,7 @@ async def get_pending_verification(
 )
 async def get_reports_by_plate(
     plate: str,
+    current_user: CurrentUser,
     db: DbSession,
     limit: int = Query(default=50, ge=1, le=100, description="Maximum results"),
 ) -> list[ReportSummary]:
@@ -484,6 +556,12 @@ async def get_reports_by_plate(
     Returns:
         A list of report summaries for the specified plate.
     """
+    # Plate lookups reveal where a vehicle has been: authorities only.
+    if not await _is_privileged(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authority access required",
+        )
     report_service = ReportService(db)
     reports = await report_service.get_by_plate(plate)
 
@@ -646,7 +724,7 @@ async def get_reports_geojson(
                 "geometry": {
                     "type": "Point",
                     # GeoJSON coordinates are [longitude, latitude].
-                    "coordinates": [r.longitude, r.latitude],
+                    "coordinates": [_coarse(r.longitude), _coarse(r.latitude)],
                 },
                 "properties": {
                     "id": str(r.id),
@@ -760,6 +838,9 @@ async def get_report(
         record_submission=submission,
         include_reporter_identity=can_see_identity,
         include_rejection_warning=can_see_identity,
+        # Logged-in citizens keep plate + evidence (needed for community
+        # verification); anonymous callers get neither.
+        include_plate_and_evidence=viewer is not None,
     )
 
 
@@ -775,11 +856,13 @@ async def get_report(
 )
 async def get_report_record_submission(
     report_id: str,
+    current_user: CurrentUser,
     db: DbSession,
 ) -> RecordSubmissionResponse:
     """Return the RecordSubmission linked to the report.
 
-    Anyone who can see the report can see its RECORD submission status.
+    Only the reporter and authorities may see it: the screenshots of the
+    government submission can contain the reporter's personal data.
     """
     report_service = ReportService(db)
 
@@ -790,7 +873,7 @@ async def get_report_record_submission(
     except ValueError:
         report = await report_service.get_by_short_id(report_id)
 
-    if not report:
+    if not report or not await _viewer_can_see_reporter(current_user, report, db):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Report not found",

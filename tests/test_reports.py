@@ -61,10 +61,7 @@ async def test_get_report_not_found(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_reports_by_plate_with_limit(client: AsyncClient):
-    """Test reports by plate respects limit parameter."""
+async def test_reports_by_plate_requires_auth(client: AsyncClient):
+    """Plate lookups reveal vehicle movements: anonymous callers are refused."""
     response = await client.get("/api/v1/reports/by-plate/A123456?limit=5")
-    assert response.status_code == 200
-    data = response.json()
-    assert isinstance(data, list)
-    assert len(data) <= 5
+    assert response.status_code in (401, 403)
