@@ -82,7 +82,13 @@ async def _get_or_create_oauth_user(
     user = result.scalar_one_or_none()
 
     if user:
-        # Existing user: update last login, optionally fill missing avatar
+        # Existing user. The provider has proven ownership of this email; if
+        # the account was created with a password (emails are never
+        # verified at signup), drop that password on the first social link
+        # so whoever pre-registered the address loses access.
+        if user.provider_id is None:
+            user.password_hash = None
+            user.provider_id = f"linked:{user.id}"
         user.last_login_at = datetime.now(timezone.utc)
         if not user.avatar_url and avatar_url:
             user.avatar_url = avatar_url
@@ -202,6 +208,11 @@ async def _exchange_google_code(code: str, redirect_uri: str) -> dict:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Google account does not have an email address",
+            )
+        if not userinfo.get("verified_email"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Google email address is not verified",
             )
 
         return {

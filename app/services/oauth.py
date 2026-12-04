@@ -95,6 +95,8 @@ class GoogleOAuthService:
                 )
 
             info = userinfo_resp.json()
+            if not (info.get("verified_email") or info.get("email_verified")):
+                raise GoogleOAuthError("Google email address is not verified")
             return GoogleUserInfo(
                 email=info["email"],
                 name=info.get("name", ""),
@@ -154,6 +156,9 @@ class GoogleOAuthService:
             email = data.get("email")
             if not email:
                 raise GoogleOAuthError("No email in Google ID token")
+            # tokeninfo returns "true"/"false" as strings.
+            if str(data.get("email_verified", "")).lower() != "true":
+                raise GoogleOAuthError("Google email address is not verified")
 
             return GoogleUserInfo(
                 email=email,

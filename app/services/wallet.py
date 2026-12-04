@@ -325,9 +325,13 @@ class WalletService:
         fee = Decimal(str(settings.WITHDRAWAL_FEE))
         total_deduction = amount + fee
 
-        # Check sufficient balance in ledger
+        # Check sufficient balance in ledger. Lock the ledger row so
+        # concurrent withdrawals for the same user are serialised: without
+        # it, parallel requests all passed the balance and limit checks.
         ledger_result = await self.db.execute(
-            select(HotWalletLedger).where(HotWalletLedger.user_id == user_id)
+            select(HotWalletLedger)
+            .where(HotWalletLedger.user_id == user_id)
+            .with_for_update()
         )
         ledger = ledger_result.scalar_one_or_none()
         if not ledger or ledger.balance < total_deduction:
@@ -448,11 +452,15 @@ class WalletService:
         Raises:
             ValueError: If withdrawal cannot be cancelled.
         """
+        # Lock the withdrawal row: two concurrent cancels must not both
+        # see a cancellable status and refund twice.
         result = await self.db.execute(
-            select(WithdrawalRequest).where(
+            select(WithdrawalRequest)
+            .where(
                 WithdrawalRequest.id == withdrawal_id,
                 WithdrawalRequest.user_id == user_id,
             )
+            .with_for_update()
         )
         withdrawal = result.scalar_one_or_none()
         if not withdrawal:
@@ -470,7 +478,9 @@ class WalletService:
         # Refund amount + fee to ledger
         refund_amount = withdrawal.amount + withdrawal.fee_amount
         ledger_result = await self.db.execute(
-            select(HotWalletLedger).where(HotWalletLedger.user_id == user_id)
+            select(HotWalletLedger)
+            .where(HotWalletLedger.user_id == user_id)
+            .with_for_update()
         )
         ledger = ledger_result.scalar_one_or_none()
         if ledger:

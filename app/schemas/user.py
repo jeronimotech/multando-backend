@@ -76,7 +76,10 @@ class UserUpdate(BaseSchema):
     display_name: str | None = Field(
         default=None, min_length=1, max_length=100, description="Display name"
     )
-    phone_number: str | None = Field(default=None, description="Phone number")
+    # phone_number is intentionally not updatable here: WhatsApp and the
+    # chatbot identify users by phone, so an unverified change would hand
+    # someone else's WhatsApp reports and rewards to this account. Phone
+    # numbers must be linked through a verified (OTP) flow.
     locale: str | None = Field(default=None, description="Preferred locale")
     avatar_url: str | None = Field(default=None, description="Avatar image URL")
 

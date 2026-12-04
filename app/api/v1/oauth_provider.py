@@ -95,27 +95,25 @@ def _validate_scopes(requested: str, api_key: ApiKey) -> list[str]:
 
 
 def _validate_redirect_uri(redirect_uri: str, api_key) -> None:
-    """Ensure redirect_uri is registered for this OAuth client.
+    """Ensure redirect_uri is registered for this OAuth client (exact match).
 
-    If the API key has no redirect_uris configured (empty or null),
-    any URI is accepted (backward-compatible MVP behavior with a
-    logged warning).
+    Clients must register their redirect URIs first
+    (``PUT /api/v1/api-keys/{id}/redirect-uris``). Accepting any URI let an
+    attacker send authorization codes to a host they control.
     """
     allowed = api_key.redirect_uris or []
     if not allowed:
-        logger.warning(
-            "API key %s (%s) has no registered redirect_uris — "
-            "accepting any redirect_uri for now",
-            api_key.id, api_key.name,
-        )
-        return
-    if redirect_uri not in allowed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f"redirect_uri is not registered for this client. "
-                f"Allowed: {', '.join(allowed)}"
+                "This client has no registered redirect_uris. Register them "
+                "with PUT /api/v1/api-keys/{id}/redirect-uris."
             ),
+        )
+    if redirect_uri not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="redirect_uri is not registered for this client.",
         )
 
 
