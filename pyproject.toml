@@ -34,6 +34,7 @@ google-api-python-client = "^2.114.0"
 pytest = "^7.4.4"
 pytest-asyncio = "^0.23.3"
 pytest-cov = "^4.1.0"
+jsonschema = "^4.26.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

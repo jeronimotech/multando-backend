@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rds.dataschema.co/schemas/0.1/status-event.json",
+  "title": "RDS 0.1 — Status Event",
+  "description": "An immutable entry in a report's history. The report's current status is the status of its latest event.",
+  "type": "object",
+  "required": [
+    "rds_version",
+    "event_id",
+    "report_id",
+    "status",
+    "occurred_at",
+    "actor"
+  ],
+  "properties": {
+    "rds_version": {
+      "$ref": "common.json#/$defs/rds_version"
+    },
+    "event_id": {
+      "$ref": "common.json#/$defs/uuid"
+    },
+    "report_id": {
+      "$ref": "common.json#/$defs/uuid"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic per report, assigned by the receiver."
+    },
+    "status": {
+      "$ref": "#/$defs/status"
+    },
+    "previous_status": {
+      "$ref": "#/$defs/status"
+    },
+    "reason": {
+      "$ref": "#/$defs/reason"
+    },
+    "outcome": {
+      "$ref": "#/$defs/outcome"
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "Message to the reporter. PUBLIC unless note_privacy says otherwise."
+    },
+    "note_privacy": {
+      "$ref": "common.json#/$defs/privacy_class",
+      "default": "public"
+    },
+    "occurred_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "actor": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "reporter",
+            "client",
+            "receiver",
+            "agency",
+            "contractor",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "assigned_to": {
+      "$ref": "report.json#/$defs/agency_ref"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "report.json#/$defs/evidence"
+      },
+      "description": "e.g. a photo of the repaired pothole."
+    },
+    "duplicate_of": {
+      "$ref": "common.json#/$defs/uuid"
+    },
+    "extensions": {
+      "$ref": "common.json#/$defs/extensions"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "duplicate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "duplicate_of"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "rejected",
+              "referred",
+              "withdrawn"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "resolved"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "outcome"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "status": {
+      "enum": [
+        "submitted",
+        "received",
+        "under_review",
+        "accepted",
+        "in_progress",
+        "resolved",
+        "rejected",
+        "duplicate",
+        "referred",
+        "withdrawn",
+        "closed"
+      ]
+    },
+    "reason": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "insufficient_evidence",
+            "out_of_jurisdiction",
+            "not_a_violation",
+            "not_reproducible",
+            "already_known",
+            "outside_time_window",
+            "invalid_location",
+            "abusive_content",
+            "privacy_violation",
+            "reporter_request",
+            "referred_to_other_agency",
+            "other"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "fixed",
+            "citation_issued",
+            "warning_issued",
+            "vehicle_towed",
+            "operation_scheduled",
+            "information_provided",
+            "no_action_needed",
+            "not_verifiable",
+            "other"
+          ]
+        },
+        "reference": {
+          "type": "string",
+          "description": "e.g. citation (comparendo) number or work-order id. RESTRICTED when it identifies a person."
+        },
+        "reference_system": {
+          "type": "string",
+          "description": "System that issued the reference, e.g. cds:citation, co.bogota:comparendo, workorder:<crm>."
+        },
+        "reference_privacy": {
+          "$ref": "common.json#/$defs/privacy_class",
+          "default": "restricted"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "common.json#/$defs/timestamp"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
