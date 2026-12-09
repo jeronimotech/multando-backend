@@ -25,6 +25,7 @@ from app.rds.taxonomy import (
     VEHICLE_CLASS_TO_RDS,
     category_code,
     legal_references,
+    standard_parent,
 )
 
 CLIENT_ID = "multando"
@@ -215,6 +216,9 @@ def report_to_rds(report: Report, version: str = RDS_VERSION) -> dict:
             }
         },
     }
+    parent = standard_parent(doc["category"]["code"])
+    if parent:
+        doc["tags"] = [parent]
     subject = _vehicle_subject(report)
     if subject:
         doc["subjects"] = [subject]

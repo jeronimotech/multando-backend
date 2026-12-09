@@ -42,6 +42,30 @@ INFRACTION_TO_RDS: dict[str, str] = {
     "OTH001": "other",
 }
 
+# Closest standard parent for each private code. The taxonomy asks clients
+# to send it (in ``tags``) so receivers that do not know x-multando can still
+# route the report.
+X_MULTANDO_PARENTS: dict[str, str] = {
+    "x-multando.drunk_driving": "traffic.moving",
+    "x-multando.stop_sign": "traffic.moving",
+    "x-multando.illegal_lane_change": "traffic.moving",
+    "x-multando.no_seatbelt": "traffic.moving",
+    "x-multando.illegal_overtaking": "traffic.moving",
+    "x-multando.no_lights_at_night": "traffic.moving",
+    "x-multando.blocking_crosswalk": "traffic.moving",
+    "x-multando.horn_misuse": "traffic.moving",
+    "x-multando.no_mandatory_insurance": "traffic.vehicle",
+    "x-multando.expired_plate": "traffic.vehicle",
+}
+
+
+def standard_parent(code: str) -> str | None:
+    """Closest standard code for a private ``x-multando.*`` code."""
+    if not code.startswith("x-"):
+        return None
+    return X_MULTANDO_PARENTS.get(code, "other")
+
+
 # Codes that RDS 0.2 added to the public taxonomy.
 _V02_OVERRIDES: dict[str, str] = {
     "OVT001": "traffic.moving.illegal_overtaking",

@@ -256,3 +256,16 @@ def test_retried_submission_matches_stored_report():
     assert _same_submission(report, data)
     assert not _same_submission(report, data.model_copy(update={"vehicle_plate": "XYZ999"}))
     assert not _same_submission(report, data.model_copy(update={"infraction_id": 64}))
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_private_codes_carry_their_standard_parent(version):
+    taxonomy = _taxonomy_codes(version)
+    for multando_code in INFRACTION_TO_RDS:
+        report = _report()
+        report.infraction.code = multando_code
+        doc = report_to_rds(report, version)
+        if doc["category"]["code"].startswith("x-"):
+            assert doc["tags"][0] in taxonomy, multando_code
+        else:
+            assert "tags" not in doc
