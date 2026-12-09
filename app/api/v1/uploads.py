@@ -88,12 +88,15 @@ async def generate_presigned_url(
         try:
             import boto3
 
-            s3 = boto3.client(
-                "s3",
-                aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-                region_name=settings.AWS_REGION,
-            )
+            client_kwargs = {
+                "aws_access_key_id": settings.AWS_ACCESS_KEY_ID,
+                "aws_secret_access_key": settings.AWS_SECRET_ACCESS_KEY,
+                "region_name": settings.AWS_REGION,
+            }
+            # Same storage as MediaService.upload_evidence (MinIO/R2 when set).
+            if settings.S3_ENDPOINT_URL:
+                client_kwargs["endpoint_url"] = settings.S3_ENDPOINT_URL
+            s3 = boto3.client("s3", **client_kwargs)
             upload_url = s3.generate_presigned_url(
                 "put_object",
                 Params={
@@ -103,7 +106,10 @@ async def generate_presigned_url(
                 },
                 ExpiresIn=3600,
             )
-            public_url = f"https://{settings.S3_BUCKET}.s3.{settings.AWS_REGION}.amazonaws.com/{file_key}"
+            if settings.S3_ENDPOINT_URL:
+                public_url = f"{settings.STORAGE_BASE_URL}/{settings.S3_BUCKET}/{file_key}"
+            else:
+                public_url = f"https://{settings.S3_BUCKET}.s3.{settings.AWS_REGION}.amazonaws.com/{file_key}"
         except Exception as e:
             raise HTTPException(
                 status_code=500,

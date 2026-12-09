@@ -170,7 +170,7 @@ async def secure_upload(
     # --- Create Evidence record ---
     evidence = Evidence(
         report_id=report_uuid,
-        type=EvidenceType.PHOTO,
+        type=EvidenceType.IMAGE,
         url=file_url,
         mime_type=file.content_type or "image/jpeg",
         file_size=file_size,

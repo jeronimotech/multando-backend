@@ -22,7 +22,7 @@ from app.schemas.gamification import (
 )
 from app.schemas.level import LevelResponse
 from app.schemas.report import LocationSchema, ReportList, ReportSummary
-from app.schemas.user import UserProfile, UserPublic, UserUpdate
+from app.schemas.user import UserProfile, UserPublic, UserUpdate, profile_role
 from app.services.user import UserService
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -87,7 +87,7 @@ def _user_to_profile(user: User) -> UserProfile:
         wallet_address=user.wallet_address,
         reputation_score=user.reputation_score,
         is_verified=user.is_verified,
-        role=user.role.value,
+        role=profile_role(user.role),
     )
 
 

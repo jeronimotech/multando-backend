@@ -25,6 +25,19 @@ class UserRole(str, Enum):
     ADMIN = "admin"
 
 
+def profile_role(role: object) -> "UserRole":
+    """Schema role for a model role (the model says citizen, the API says user)."""
+    value = getattr(role, "value", role)
+    mapping = {
+        "citizen": UserRole.USER,
+        "user": UserRole.USER,
+        "verifier": UserRole.VERIFIER,
+        "moderator": UserRole.MODERATOR,
+        "admin": UserRole.ADMIN,
+    }
+    return mapping.get(str(value), UserRole.USER)
+
+
 class UserBase(BaseSchema):
     """Base schema for user data."""
 

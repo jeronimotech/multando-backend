@@ -260,7 +260,7 @@ class ReportService:
 
                 evidence = Evidence(
                     report_id=report.id,
-                    type=EvidenceType.PHOTO,
+                    type=EvidenceType.IMAGE,
                     url=url,
                     mime_type=data.evidence_media_type,
                     file_size=len(result.processed_image),
