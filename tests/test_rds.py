@@ -37,7 +37,7 @@ from app.rds.taxonomy import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "rds"
-VERSIONS = ("0.1", "0.2")
+VERSIONS = ("0.1", "0.2", "0.3")
 
 
 def _validator(name: str, version: str = "0.2") -> Draft202012Validator:
@@ -168,6 +168,30 @@ def test_legal_reference_only_for_confirmed_codes_in_colombia():
 def test_overtaking_uses_public_code_from_0_2():
     assert category_code("OVT001", "0.1") == "x-multando.illegal_overtaking"
     assert category_code("OVT001", "0.2") == "traffic.moving.illegal_overtaking"
+    assert category_code("OVT001", "0.3") == "traffic.moving.illegal_overtaking"
+
+
+@pytest.mark.parametrize(
+    ("infraction", "v02", "v03"),
+    [
+        ("DRK001", "x-multando.drunk_driving", "traffic.moving.impaired_driving"),
+        ("STP001", "x-multando.stop_sign", "traffic.moving.stop_sign"),
+        ("LNE001", "x-multando.illegal_lane_change", "traffic.moving.illegal_lane_change"),
+        ("SBT001", "x-multando.no_seatbelt", "traffic.moving.no_seatbelt"),
+        ("NLT001", "x-multando.no_lights_at_night", "traffic.moving.no_lights"),
+        ("ZBR001", "x-multando.blocking_crosswalk", "traffic.moving.blocking_crosswalk"),
+        ("HRN001", "x-multando.horn_misuse", "traffic.moving.horn_misuse"),
+        ("NIS001", "x-multando.no_mandatory_insurance", "traffic.vehicle.no_mandatory_insurance"),
+    ],
+)
+def test_codes_proposed_by_multando_are_public_from_0_3(infraction, v02, v03):
+    assert category_code(infraction, "0.2") == v02
+    assert category_code(infraction, "0.3") == v03
+
+
+def test_0_3_only_keeps_expired_plate_private():
+    private = {c for c in (category_code(code, "0.3") for code in INFRACTION_TO_RDS) if c.startswith("x-")}
+    assert private == {"x-multando.expired_plate"}
 
 
 def test_reporter_is_a_stable_pseudonym():

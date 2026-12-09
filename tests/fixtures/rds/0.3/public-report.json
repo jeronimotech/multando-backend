@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rds.dataschema.co/schemas/0.3/public-report.json",
+  "title": "RDS 0.3 — Public Report (open data feed)",
+  "description": "Privacy-scrubbed projection of a Report, safe for open data. Reporter identity, subjects and raw evidence are not allowed.",
+  "type": "object",
+  "required": ["rds_version", "id", "jurisdiction_id", "category", "occurred_at", "location", "status"],
+  "properties": {
+    "rds_version": { "$ref": "common.json#/$defs/rds_version" },
+    "id": { "$ref": "common.json#/$defs/uuid" },
+    "jurisdiction_id": { "$ref": "common.json#/$defs/jurisdiction_id" },
+    "category": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": { "$ref": "common.json#/$defs/category_code" },
+        "legal_references": { "type": "array", "items": { "$ref": "report.json#/$defs/legal_reference" } }
+      },
+      "additionalProperties": false
+    },
+    "occurred_at": { "$ref": "common.json#/$defs/timestamp", "description": "MAY be truncated to the hour." },
+    "reported_at": { "$ref": "common.json#/$defs/timestamp" },
+    "location": {
+      "type": "object",
+      "required": ["geometry"],
+      "properties": {
+        "geometry": { "$ref": "common.json#/$defs/geometry" },
+        "precision_m": { "type": "number", "minimum": 0, "description": "Deliberate coarsening applied by the publisher, in meters." },
+        "address": {
+          "type": "object",
+          "properties": {
+            "street": { "type": "string" },
+            "neighborhood": { "type": "string" },
+            "locality": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "vehicle_class": { "$ref": "report.json#/$defs/vehicle/properties/vehicle_class" },
+    "status": { "$ref": "status-event.json#/$defs/status" },
+    "status_updated_at": { "$ref": "common.json#/$defs/timestamp" },
+    "outcome_type": { "$ref": "status-event.json#/$defs/outcome/properties/type" },
+    "public_media": { "type": "array", "items": { "type": "string", "format": "uri" }, "description": "Redacted media only." },
+    "source_client_id": { "type": "string" },
+    "duplicate_of": { "$ref": "common.json#/$defs/uuid" }
+  },
+  "additionalProperties": false
+}

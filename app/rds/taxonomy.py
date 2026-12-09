@@ -1,4 +1,4 @@
-"""Mapping from Multando's catalogues to the RDS 0.1 vocabularies.
+"""Mapping from Multando's catalogues to the RDS vocabularies (0.1–0.3).
 
 RDS (Reports Data Standard, https://rds.dataschema.co) is the open standard for
 citizen reports that Multando implements as a Client. This module is the
@@ -15,8 +15,8 @@ Rules followed:
 
 from app.models.enums import ReportSource, ReportStatus, VehicleCategory
 
-SUPPORTED_VERSIONS = ("0.1", "0.2")
-RDS_VERSION = "0.2"  # served by default; clients may ask for 0.1
+SUPPORTED_VERSIONS = ("0.1", "0.2", "0.3")
+RDS_VERSION = "0.3"  # served by default; clients may ask for 0.1 or 0.2
 
 # Infraction.code -> RDS category code.
 INFRACTION_TO_RDS: dict[str, str] = {
@@ -66,11 +66,27 @@ def standard_parent(code: str) -> str | None:
     return X_MULTANDO_PARENTS.get(code, "other")
 
 
-# Codes that RDS 0.2 added to the public taxonomy.
+# Codes that each RDS version added to the public taxonomy, replacing our
+# private ones. A version applies its own overrides and every earlier one.
 _V02_OVERRIDES: dict[str, str] = {
     "OVT001": "traffic.moving.illegal_overtaking",
     "OVR001": "traffic.moving.illegal_overtaking",
 }
+# 0.3: the eight codes Multando proposed (jeronimotech/rds#2).
+_V03_OVERRIDES: dict[str, str] = {
+    "DRK001": "traffic.moving.impaired_driving",
+    "STP001": "traffic.moving.stop_sign",
+    "LNE001": "traffic.moving.illegal_lane_change",
+    "SBT001": "traffic.moving.no_seatbelt",
+    "NLT001": "traffic.moving.no_lights",
+    "ZBR001": "traffic.moving.blocking_crosswalk",
+    "HRN001": "traffic.moving.horn_misuse",
+    "NIS001": "traffic.vehicle.no_mandatory_insurance",
+}
+_OVERRIDES_BY_VERSION: tuple[tuple[str, dict[str, str]], ...] = (
+    ("0.2", _V02_OVERRIDES),
+    ("0.3", _V03_OVERRIDES),
+)
 
 # Colombian infraction codes confirmed by the SDM (rev. 2 of the package).
 _C02 = {
@@ -95,9 +111,14 @@ _LEGACY_INFRACTION_TO_RDS: dict[str, str] = {
 
 def _table(version: str) -> dict[str, str]:
     table = {**_LEGACY_INFRACTION_TO_RDS, **INFRACTION_TO_RDS}
-    if version != "0.1":
-        table.update(_V02_OVERRIDES)
+    for since, overrides in _OVERRIDES_BY_VERSION:
+        if _version_key(version) >= _version_key(since):
+            table.update(overrides)
     return table
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def category_code(infraction_code: str, version: str = RDS_VERSION) -> str:
