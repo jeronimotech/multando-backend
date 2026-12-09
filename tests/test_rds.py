@@ -238,3 +238,21 @@ def test_category_prefix_matching():
 
 def test_all_model_statuses_are_mapped():
     assert set(STATUS_TO_RDS) == set(ReportStatus)
+
+
+def test_retried_submission_matches_stored_report():
+    from app.schemas.report import ReportCreate
+    from app.services.report import _same_submission
+
+    report = _report()
+    data = ReportCreate(
+        id=report.id,
+        infraction_id=report.infraction_id or 63,
+        vehicle_plate="ABC-123",
+        incident_datetime=report.incident_datetime,
+        location={"lat": report.latitude, "lon": report.longitude},
+    )
+    report.infraction_id = data.infraction_id
+    assert _same_submission(report, data)
+    assert not _same_submission(report, data.model_copy(update={"vehicle_plate": "XYZ999"}))
+    assert not _same_submission(report, data.model_copy(update={"infraction_id": 64}))

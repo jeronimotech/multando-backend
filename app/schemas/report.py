@@ -77,6 +77,15 @@ class ReportBase(BaseSchema):
 class ReportCreate(ReportBase):
     """Schema for creating a new report."""
 
+    id: UUID | None = Field(
+        default=None,
+        description=(
+            "Client-generated report id (UUID), created on the device before the "
+            "first attempt. Resending the same id with the same data returns the "
+            "existing report (200) instead of creating a duplicate; the same id "
+            "with different data returns 409."
+        ),
+    )
     infraction_id: int = Field(description="ID of the infraction type")
     vehicle_type_id: int | None = Field(default=None, description="ID of the vehicle type")
     vehicle_category: VehicleCategory = Field(

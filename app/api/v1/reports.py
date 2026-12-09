@@ -7,10 +7,11 @@ and deleting traffic violation reports.
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, DbSession, OptionalUser
 from app.core.config import settings
@@ -34,7 +35,7 @@ from app.schemas.report import (
 )
 from app.schemas.user import UserPublic
 from app.schemas.vehicle_type import VehicleTypeResponse
-from app.services.report import ReportService
+from app.services.report import ReportIdConflict, ReportService
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -307,6 +308,7 @@ async def create_report(
     data: ReportCreate,
     current_user: CurrentUser,
     db: DbSession,
+    response: Response,
 ) -> ReportDetail:
     """Create a new traffic violation report.
 
@@ -325,6 +327,27 @@ async def create_report(
     """
     report_service = ReportService(db)
 
+    async def replay() -> ReportDetail | None:
+        """Retried submission with a client id: return what was stored."""
+        try:
+            existing = await report_service.find_replay(current_user.id, data)
+        except ReportIdConflict as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+        if existing is None:
+            return None
+        response.status_code = status.HTTP_200_OK
+        return _build_report_detail(
+            existing,
+            include_reporter_identity=True,
+            include_rejection_warning=True,
+        )
+
+    # Checked before the abuse limits so a retry of a stored report is not
+    # mistaken for a second report of the same plate.
+    previous = await replay()
+    if previous is not None:
+        return previous
+
     try:
         report = await report_service.create(current_user.id, data)
     except ValueError as e:
@@ -332,6 +355,13 @@ async def create_report(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+    except IntegrityError:
+        # Two attempts with the same client id raced; the other one won.
+        await db.rollback()
+        previous = await replay() if data.id else None
+        if previous is None:
+            raise
+        return previous
 
     # Self-view: the reporter always sees their own identity and their
     # current abuse-warning flag so the client can surface the banner

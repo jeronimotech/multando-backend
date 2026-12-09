@@ -5,7 +5,8 @@ import logging
 import secrets
 import string
 from decimal import Decimal
-from uuid import UUID
+from datetime import timezone
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,28 @@ from app.services.rate_limiter import (
 logger = logging.getLogger(__name__)
 
 
+class ReportIdConflict(Exception):
+    """A client-generated report id was reused for a different report."""
+
+
+def _same_submission(report: Report, data: ReportCreate) -> bool:
+    """Whether a retried submission matches the stored report."""
+
+    def plate(value: str | None) -> str:
+        return "".join(ch for ch in (value or "").upper() if ch.isalnum())
+
+    def instant(value):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    return (
+        report.infraction_id == data.infraction_id
+        and plate(report.vehicle_plate) == plate(data.vehicle_plate)
+        and abs(report.latitude - data.location.lat) < 1e-6
+        and abs(report.longitude - data.location.lon) < 1e-6
+        and instant(report.incident_datetime) == instant(data.incident_datetime)
+    )
+
+
 def generate_short_id() -> str:
     """Generate a short ID like RPT-A1B2C3.
 
@@ -60,6 +83,22 @@ class ReportService:
             db: Async database session for database operations.
         """
         self.db = db
+
+    async def find_replay(self, reporter_id: UUID, data: ReportCreate) -> Report | None:
+        """Existing report for a retried submission that carries a client id.
+
+        Returns the report when the same reporter resends the same id with the
+        same data. Raises ``ReportIdConflict`` when the id belongs to another
+        reporter or to a submission with different data.
+        """
+        if data.id is None:
+            return None
+        existing = await self.get_by_id(data.id)
+        if existing is None:
+            return None
+        if existing.reporter_id != reporter_id or not _same_submission(existing, data):
+            raise ReportIdConflict("Report id already used for a different report")
+        return existing
 
     async def create(self, reporter_id: UUID, data: ReportCreate) -> Report:
         """Create a new traffic violation report.
@@ -108,8 +147,10 @@ class ReportService:
             data.location.lat, data.location.lon
         )
 
-        # Create the report
+        # Create the report. A client-generated id (RDS) makes retries
+        # idempotent; see ``find_replay``.
         report = Report(
+            id=data.id or uuid4(),
             short_id=short_id,
             reporter_id=reporter_id,
             source=data.source.value if hasattr(data.source, "value") else data.source,
