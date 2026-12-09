@@ -22,9 +22,9 @@ from app.rds.taxonomy import (
     RDS_VERSION,
     SERVICE_TYPE_TO_RDS,
     STATUS_TO_RDS,
-    TAXONOMY_VERSION,
     VEHICLE_CLASS_TO_RDS,
     category_code,
+    legal_references,
 )
 
 CLIENT_ID = "multando"
@@ -91,7 +91,7 @@ def reporter_pseudonym(user_id: uuid.UUID) -> str:
 
 
 def _language(report: Report) -> str:
-    country = (report.city_rel.country_code if report.city_rel else report.location_country) or ""
+    country = _country(report)
     return f"es-{country.upper()}" if len(country) == 2 else "es"
 
 
@@ -101,7 +101,7 @@ def _vehicle_subject(report: Report) -> dict | None:
         plate = "".join(ch for ch in report.vehicle_plate.upper() if ch.isalnum())[:16]
         if plate:
             vehicle["plate"] = plate
-            country = (report.city_rel.country_code if report.city_rel else report.location_country) or ""
+            country = _country(report)
             if len(country) == 2 and country.isalpha():
                 vehicle["plate_country"] = country.upper()
     if report.vehicle_type is not None:
@@ -113,35 +113,61 @@ def _vehicle_subject(report: Report) -> dict | None:
     return {"type": "vehicle", "vehicle": vehicle, "privacy": "sensitive"}
 
 
-def _evidence(report: Report, tz) -> list[dict]:
+def _country(report: Report) -> str:
+    return (report.city_rel.country_code if report.city_rel else report.location_country) or ""
+
+
+def _is_sha256(value: str) -> bool:
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _evidence(report: Report, tz, version: str) -> list[dict]:
+    """Evidence objects.
+
+    Only secure captures (hashed and HMAC-signed on the device, then checked
+    by the server) carry ``sha256``: RDS defines it as a capture-time hash.
+    Other evidence (WhatsApp, web, legacy uploads) was hashed on receipt, if
+    at all. RDS 0.2 publishes it as ``integrity: "unverified"``; 0.1 has no
+    way to express it, so it is left out.
+    """
     items = []
     for ev in report.evidences or []:
         sha = (ev.image_hash or "").lower()
-        # RDS requires the hash of the original bytes. Evidence without one
-        # (uploaded before secure capture existed) cannot be represented.
-        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
-            continue
         item: dict = {
             "id": str(uuid.uuid5(_EVIDENCE_NAMESPACE, f"{report.id}:{ev.id}")),
             "media_type": ev.mime_type,
-            "sha256": sha,
-            "size_bytes": ev.file_size,
-            "role": "primary",
-            "privacy": "restricted",
         }
+        if ev.capture_verified and _is_sha256(sha):
+            item["sha256"] = sha
+            if version != "0.1":
+                item["integrity"] = "sha256"
+        elif version != "0.1":
+            item["integrity"] = "unverified"
+        else:
+            continue
+        item.update({"size_bytes": ev.file_size, "role": "primary", "privacy": "restricted"})
         if ev.url and ev.url.startswith(("http://", "https://")):
             item["url"] = ev.url
         if ev.created_at:
             item["captured_at"] = _ts(ev.created_at, tz)
-        meta = ev.capture_metadata or {}
-        if ev.capture_verified or meta:
-            device: dict = {"kind": "phone", "app": CLIENT_NAME}
-            item["capture_device"] = device
+        if ev.capture_verified:
+            item["capture_device"] = {"kind": "phone", "app": CLIENT_NAME}
         items.append(item)
     return items
 
 
-def report_to_rds(report: Report) -> dict:
+def _category(report: Report, version: str, *, public: bool = False) -> dict:
+    category: dict = {"code": category_code(report.infraction.code, version)}
+    if not public:
+        category["taxonomy_version"] = version
+        category["local_code"] = report.infraction.code
+    refs = legal_references(report.infraction.code, _country(report))
+    if refs:
+        category["legal_references"] = refs
+    return category
+
+
+def report_to_rds(report: Report, version: str = RDS_VERSION) -> dict:
     """Full RDS Report. Contains sensitive and restricted data."""
     tz = _tz(report)
     location: dict = {
@@ -155,22 +181,18 @@ def report_to_rds(report: Report) -> dict:
         address["locality"] = city_name
     if report.city_rel and report.city_rel.state_province:
         address["admin_area"] = report.city_rel.state_province
-    country = (report.city_rel.country_code if report.city_rel else report.location_country) or ""
+    country = _country(report)
     if len(country) == 2 and country.isalpha():
         address["country"] = country.upper()
     if address:
         location["address"] = address
 
     doc: dict = {
-        "rds_version": RDS_VERSION,
+        "rds_version": version,
         "id": str(report.id),
         "external_ids": [{"system": CLIENT_ID, "id": report.short_id}],
         "jurisdiction_id": jurisdiction_id(report),
-        "category": {
-            "code": category_code(report.infraction.code),
-            "taxonomy_version": TAXONOMY_VERSION,
-            "local_code": report.infraction.code,
-        },
+        "category": _category(report, version),
         "title": report.infraction.name_es[:200],
         "language": _language(report),
         "occurred_at": _ts(report.incident_datetime, tz),
@@ -196,7 +218,7 @@ def report_to_rds(report: Report) -> dict:
     subject = _vehicle_subject(report)
     if subject:
         doc["subjects"] = [subject]
-    evidence = _evidence(report, tz)
+    evidence = _evidence(report, tz, version)
     if evidence:
         doc["evidence"] = evidence
     if report.on_chain and report.tx_signature:
@@ -204,7 +226,7 @@ def report_to_rds(report: Report) -> dict:
     return doc
 
 
-def report_to_public_rds(report: Report) -> dict:
+def report_to_public_rds(report: Report, version: str = RDS_VERSION) -> dict:
     """Privacy-scrubbed Public Report for the open data feed."""
     tz = _tz(report)
     lon = round(report.longitude, PUBLIC_COORD_DECIMALS)
@@ -218,10 +240,10 @@ def report_to_public_rds(report: Report) -> dict:
         location["address"] = {"locality": city_name}
 
     doc: dict = {
-        "rds_version": RDS_VERSION,
+        "rds_version": version,
         "id": str(report.id),
         "jurisdiction_id": jurisdiction_id(report),
-        "category": {"code": category_code(report.infraction.code)},
+        "category": _category(report, version, public=True),
         "occurred_at": _ts(report.incident_datetime, tz, to_hour=True),
         "reported_at": _ts(report.created_at, tz, to_hour=True),
         "location": location,
@@ -234,8 +256,8 @@ def report_to_public_rds(report: Report) -> dict:
     return doc
 
 
-def public_feature(report: Report) -> dict:
+def public_feature(report: Report, version: str = RDS_VERSION) -> dict:
     """GeoJSON Feature for the public feed."""
-    props = report_to_public_rds(report)
+    props = report_to_public_rds(report, version)
     geometry = props.pop("location")["geometry"]
     return {"type": "Feature", "id": props["id"], "geometry": geometry, "properties": props}

@@ -1,7 +1,8 @@
 """RDS 0.1 conformance (Core) for the report serializers.
 
-The schemas in tests/fixtures/rds/0.1 are copies of
-https://rds.dataschema.co/schemas/0.1/*.json and taxonomy/0.1/categories.json.
+The schemas in tests/fixtures/rds/<version> are copies of
+https://rds.dataschema.co/schemas/<version>/*.json and
+taxonomy/<version>/categories.json.
 """
 
 import json
@@ -35,22 +36,23 @@ from app.rds.taxonomy import (
     infraction_codes_for_prefix,
 )
 
-FIXTURES = Path(__file__).parent / "fixtures" / "rds" / "0.1"
-BASE = "https://rds.dataschema.co/schemas/0.1/"
+FIXTURES = Path(__file__).parent / "fixtures" / "rds"
+VERSIONS = ("0.1", "0.2")
 
 
-def _validator(name: str) -> Draft202012Validator:
+def _validator(name: str, version: str = "0.2") -> Draft202012Validator:
+    base = f"https://rds.dataschema.co/schemas/{version}/"
     schemas = {
-        f: json.loads((FIXTURES / f).read_text())
+        f: json.loads((FIXTURES / version / f).read_text())
         for f in ("common.json", "report.json", "status-event.json", "public-report.json")
     }
     registry = Registry().with_resources(
-        (BASE + f, Resource.from_contents(s)) for f, s in schemas.items()
+        (base + f, Resource.from_contents(s)) for f, s in schemas.items()
     )
     return Draft202012Validator(schemas[name], registry=registry)
 
 
-def _taxonomy_codes() -> set[str]:
+def _taxonomy_codes(version: str) -> set[str]:
     codes: set[str] = set()
 
     def walk(node):
@@ -63,7 +65,7 @@ def _taxonomy_codes() -> set[str]:
             for value in node:
                 walk(value)
 
-    walk(json.loads((FIXTURES / "categories.json").read_text()))
+    walk(json.loads((FIXTURES / version / "categories.json").read_text()))
     return codes
 
 
@@ -123,16 +125,49 @@ def _errors(validator, doc) -> list[str]:
     return [f"{list(e.absolute_path)}: {e.message}" for e in validator.iter_errors(doc)]
 
 
-def test_full_report_validates_against_rds_schema():
-    doc = report_to_rds(_report())
-    assert _errors(_validator("report.json"), doc) == []
+@pytest.mark.parametrize("version", VERSIONS)
+def test_full_report_validates_against_rds_schema(version):
+    doc = report_to_rds(_report(), version)
+    assert _errors(_validator("report.json", version), doc) == []
+    assert doc["rds_version"] == version
     assert doc["jurisdiction_id"] == "co.bogota"
     assert doc["category"]["code"] == "traffic.parking.prohibited_zone"
     assert doc["location"]["geometry"]["coordinates"] == [-74.061234, 4.648912]
     assert doc["occurred_at"] == "2026-12-07T08:12:40-05:00"
     assert doc["subjects"][0]["vehicle"]["plate"] == "ABC123"
     assert doc["subjects"][0]["privacy"] == "sensitive"
-    assert len(doc["evidence"]) == 1 and doc["evidence"][0]["sha256"] == "a" * 64
+    assert doc["evidence"][0]["sha256"] == "a" * 64
+    assert doc["category"]["legal_references"][0]["code"] == "C02"
+
+
+def test_evidence_integrity_by_version():
+    v01 = report_to_rds(_report(), "0.1")["evidence"]
+    v02 = report_to_rds(_report(), "0.2")["evidence"]
+    # 0.1 cannot express evidence without a capture-time hash.
+    assert len(v01) == 1 and "integrity" not in v01[0]
+    assert [e.get("integrity") for e in v02] == ["sha256", "unverified"]
+    assert "sha256" not in v02[1]
+
+
+def test_hash_computed_on_receipt_is_not_a_capture_hash():
+    report = _report()
+    report.evidences[0].capture_verified = False
+    assert "evidence" not in report_to_rds(report, "0.1")
+    assert report_to_rds(report, "0.2")["evidence"][0]["integrity"] == "unverified"
+
+
+def test_legal_reference_only_for_confirmed_codes_in_colombia():
+    assert report_to_rds(_report())["category"]["legal_references"][0]["jurisdiction_id"] == "co"
+    other = _report()
+    other.infraction.code = "SPD001"
+    assert "legal_references" not in report_to_rds(other)["category"]
+    abroad = _report(city_rel=None, location_country="DO")
+    assert "legal_references" not in report_to_rds(abroad)["category"]
+
+
+def test_overtaking_uses_public_code_from_0_2():
+    assert category_code("OVT001", "0.1") == "x-multando.illegal_overtaking"
+    assert category_code("OVT001", "0.2") == "traffic.moving.illegal_overtaking"
 
 
 def test_reporter_is_a_stable_pseudonym():
@@ -143,20 +178,22 @@ def test_reporter_is_a_stable_pseudonym():
     assert "contact" not in doc["reporter"]
 
 
+@pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("model_status", list(ReportStatus))
-def test_every_status_and_infraction_validates(model_status):
-    validator = _validator("report.json")
-    public_validator = _validator("public-report.json")
+def test_every_status_and_infraction_validates(model_status, version):
+    validator = _validator("report.json", version)
+    public_validator = _validator("public-report.json", version)
     for code in INFRACTION_TO_RDS:
         report = _report(status=model_status)
         report.infraction.code = code
-        assert _errors(validator, report_to_rds(report)) == [], code
-        assert _errors(public_validator, report_to_public_rds(report)) == [], code
+        assert _errors(validator, report_to_rds(report, version)) == [], code
+        assert _errors(public_validator, report_to_public_rds(report, version)) == [], code
 
 
-def test_public_report_has_no_private_data():
-    doc = report_to_public_rds(_report())
-    assert _errors(_validator("public-report.json"), doc) == []
+@pytest.mark.parametrize("version", VERSIONS)
+def test_public_report_has_no_private_data(version):
+    doc = report_to_public_rds(_report(), version)
+    assert _errors(_validator("public-report.json", version), doc) == []
     flat = json.dumps(doc)
     assert "ABC123" not in flat and "abc-123" not in flat
     assert "Calle 72" not in flat
@@ -179,9 +216,11 @@ def test_report_without_city_or_plate_still_validates():
     assert doc["jurisdiction_id"] == "co.bogota"
 
 
-def test_public_codes_exist_in_rds_taxonomy():
-    taxonomy = _taxonomy_codes()
-    for multando_code, rds_code in INFRACTION_TO_RDS.items():
+@pytest.mark.parametrize("version", VERSIONS)
+def test_public_codes_exist_in_rds_taxonomy(version):
+    taxonomy = _taxonomy_codes(version)
+    for multando_code in INFRACTION_TO_RDS:
+        rds_code = category_code(multando_code, version)
         if not rds_code.startswith("x-"):
             assert rds_code in taxonomy, f"{multando_code} -> {rds_code}"
 

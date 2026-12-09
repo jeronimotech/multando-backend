@@ -29,7 +29,7 @@ from app.rds.serializers import (
 from app.rds.taxonomy import (
     RDS_VERSION,
     STATUS_TO_RDS,
-    TAXONOMY_VERSION,
+    SUPPORTED_VERSIONS,
     category_code,
     infraction_codes_for_prefix,
     rds_status_to_model,
@@ -45,14 +45,19 @@ RDS_STATUSES = (
 )
 
 
-def _negotiate(response: Response, rds_version: str | None) -> None:
-    """Reject unsupported RDS versions (406) and stamp the version header."""
-    if rds_version and rds_version.strip() != RDS_VERSION:
+def _negotiate(response: Response, rds_version: str | None) -> str:
+    """Pick the RDS version to serve (latest unless the client asks for another).
+
+    Unsupported versions get 406. The chosen version goes in the header.
+    """
+    version = rds_version.strip() if rds_version else RDS_VERSION
+    if version not in SUPPORTED_VERSIONS:
         raise HTTPException(
             status_code=status.HTTP_406_NOT_ACCEPTABLE,
-            detail=f"Unsupported RDS version. Supported: {RDS_VERSION}",
+            detail=f"Unsupported RDS version. Supported: {', '.join(SUPPORTED_VERSIONS)}",
         )
-    response.headers["RDS-Version"] = RDS_VERSION
+    response.headers["RDS-Version"] = version
+    return version
 
 
 def _load_options():
@@ -71,22 +76,22 @@ async def rds_categories(
     rds_version: str | None = Header(default=None, alias="RDS-Version"),
 ) -> dict:
     """Mapping from Multando infraction types to RDS category codes."""
-    _negotiate(response, rds_version)
+    version = _negotiate(response, rds_version)
     rows = (
         await db.execute(
             select(Infraction).where(Infraction.is_active.is_(True)).order_by(Infraction.sort_order, Infraction.id)
         )
     ).scalars().all()
     return {
-        "rds_version": RDS_VERSION,
-        "taxonomy_version": TAXONOMY_VERSION,
+        "rds_version": version,
+        "taxonomy_version": version,
         "data": [
             {
                 "local_code": inf.code,
                 "name_es": inf.name_es,
                 "name_en": inf.name_en,
-                "code": category_code(inf.code),
-                "in_public_taxonomy": not category_code(inf.code).startswith("x-"),
+                "code": category_code(inf.code, version),
+                "in_public_taxonomy": not category_code(inf.code, version).startswith("x-"),
             }
             for inf in rows
         ],
@@ -102,13 +107,13 @@ async def rds_report(
     rds_version: str | None = Header(default=None, alias="RDS-Version"),
 ) -> dict:
     """A report as a full RDS 0.1 Report (reporter, authorities and admins only)."""
-    _negotiate(response, rds_version)
+    version = _negotiate(response, rds_version)
     report = (
         await db.execute(select(Report).where(Report.id == report_id).options(*_load_options()))
     ).scalar_one_or_none()
     if report is None or not await _viewer_can_see_reporter(viewer, report, db):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
-    return report_to_rds(report)
+    return report_to_rds(report, version)
 
 
 def _encode_cursor(report: Report) -> str:
@@ -144,6 +149,7 @@ async def _feed_query(
     rds_status: str | None,
     category: str | None,
     bbox: str | None,
+    version: str,
 ):
     filters = []
     if since:
@@ -157,7 +163,7 @@ async def _feed_query(
             raise HTTPException(status_code=400, detail="Unknown RDS status")
         filters.append(Report.status.in_(rds_status_to_model(rds_status) or [None]))
     if category:
-        codes = infraction_codes_for_prefix(category)
+        codes = infraction_codes_for_prefix(category, version)
         filters.append(Infraction.code.in_(codes or ["__none__"]))
     if bbox:
         min_lon, min_lat, max_lon, max_lat = _parse_bbox(bbox)
@@ -189,7 +195,7 @@ async def rds_feed(
     rds_version: str | None = Header(default=None, alias="RDS-Version"),
 ) -> dict:
     """Public reports as RDS 0.1 Public Reports (privacy-scrubbed)."""
-    _negotiate(response, rds_version)
+    version = _negotiate(response, rds_version)
     query = await _feed_query(
         db,
         since=since,
@@ -198,6 +204,7 @@ async def rds_feed(
         rds_status=status_,
         category=category,
         bbox=bbox,
+        version=version,
     )
     if cursor:
         c_created, c_id = _decode_cursor(cursor)
@@ -216,10 +223,10 @@ async def rds_feed(
     page, has_more = rows[:limit], len(rows) > limit
 
     body: dict = {
-        "rds_version": RDS_VERSION,
+        "rds_version": version,
         "license": FEED_LICENSE,
         "last_updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "data": [report_to_public_rds(r) for r in page],
+        "data": [report_to_public_rds(r, version) for r in page],
         "links": {},
     }
     if has_more and page:
@@ -245,7 +252,7 @@ async def rds_feed_geojson(
     rds_version: str | None = Header(default=None, alias="RDS-Version"),
 ) -> Response:
     """Public reports as a GeoJSON FeatureCollection."""
-    _negotiate(response, rds_version)
+    version = _negotiate(response, rds_version)
     query = await _feed_query(
         db,
         since=since,
@@ -254,19 +261,20 @@ async def rds_feed_geojson(
         rds_status=status_,
         category=category,
         bbox=bbox,
+        version=version,
     )
     query = query.options(*_load_options()).order_by(Report.created_at.desc()).limit(limit)
     rows = (await db.execute(query)).scalars().all()
     collection = {
         "type": "FeatureCollection",
-        "rds_version": RDS_VERSION,
+        "rds_version": version,
         "license": FEED_LICENSE,
-        "features": [public_feature(r) for r in rows],
+        "features": [public_feature(r, version) for r in rows],
     }
     return Response(
         content=json.dumps(collection, ensure_ascii=False),
         media_type="application/geo+json",
-        headers={"RDS-Version": RDS_VERSION, "Link": f'<{FEED_LICENSE}>; rel="license"'},
+        headers={"RDS-Version": version, "Link": f'<{FEED_LICENSE}>; rel="license"'},
     )
 
 
@@ -279,7 +287,7 @@ async def rds_feed_stats(
     rds_version: str | None = Header(default=None, alias="RDS-Version"),
 ) -> dict:
     """Aggregated public counts by RDS category and status."""
-    _negotiate(response, rds_version)
+    version = _negotiate(response, rds_version)
     rows = (
         await db.execute(
             select(Infraction.code, Report.status, func.count(Report.id))
@@ -291,13 +299,13 @@ async def rds_feed_stats(
     by_status: dict[str, int] = {}
     total = 0
     for inf_code, model_status, count in rows:
-        code = category_code(inf_code)
+        code = category_code(inf_code, version)
         rds_status = STATUS_TO_RDS.get(model_status, "received")
         by_category[code] = by_category.get(code, 0) + count
         by_status[rds_status] = by_status.get(rds_status, 0) + count
         total += count
     return {
-        "rds_version": RDS_VERSION,
+        "rds_version": version,
         "license": FEED_LICENSE,
         "last_updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "total": total,

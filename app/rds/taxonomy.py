@@ -8,14 +8,15 @@ Rules followed:
 * Only exact matches use a public taxonomy code.
 * Infractions with no public code use the ``x-multando.<code>`` namespace
   until the RDS taxonomy adds them. Never invent public codes.
-* ``legal_references`` (Ley 769 de 2002, art. 131) are left out until the SDM
-  delivers the official table of infraction codes.
+* ``legal_references`` (Ley 769 de 2002, art. 131) only where the SDM has
+  confirmed the code. C02 ("estacionar en sitios prohibidos", written C.2 in
+  the Manual) covers both prohibited-zone and double parking.
 """
 
 from app.models.enums import ReportSource, ReportStatus, VehicleCategory
 
-RDS_VERSION = "0.1"
-TAXONOMY_VERSION = "0.1"
+SUPPORTED_VERSIONS = ("0.1", "0.2")
+RDS_VERSION = "0.2"  # served by default; clients may ask for 0.1
 
 # Infraction.code -> RDS category code.
 INFRACTION_TO_RDS: dict[str, str] = {
@@ -41,6 +42,24 @@ INFRACTION_TO_RDS: dict[str, str] = {
     "OTH001": "other",
 }
 
+# Codes that RDS 0.2 added to the public taxonomy.
+_V02_OVERRIDES: dict[str, str] = {
+    "OVT001": "traffic.moving.illegal_overtaking",
+    "OVR001": "traffic.moving.illegal_overtaking",
+}
+
+# Colombian infraction codes confirmed by the SDM (rev. 2 of the package).
+_C02 = {
+    "jurisdiction_id": "co",
+    "code": "C02",
+    "source": "Ley 769 de 2002, art. 131",
+    "description": "Estacionar un vehículo en sitios prohibidos",
+}
+LEGAL_REFERENCES_CO: dict[str, list[dict]] = {
+    "PRK001": [_C02],
+    "DBL001": [_C02],
+}
+
 # Codes of older seeds that may still exist in some databases.
 _LEGACY_INFRACTION_TO_RDS: dict[str, str] = {
     "SIG001": "traffic.moving.red_light",
@@ -50,11 +69,16 @@ _LEGACY_INFRACTION_TO_RDS: dict[str, str] = {
 }
 
 
-def category_code(infraction_code: str) -> str:
+def _table(version: str) -> dict[str, str]:
+    table = {**_LEGACY_INFRACTION_TO_RDS, **INFRACTION_TO_RDS}
+    if version != "0.1":
+        table.update(_V02_OVERRIDES)
+    return table
+
+
+def category_code(infraction_code: str, version: str = RDS_VERSION) -> str:
     """RDS category code for a Multando infraction code."""
-    code = INFRACTION_TO_RDS.get(infraction_code) or _LEGACY_INFRACTION_TO_RDS.get(
-        infraction_code
-    )
+    code = _table(version).get(infraction_code)
     if code:
         return code
     slug = "".join(c if c.isalnum() else "_" for c in infraction_code.lower())
@@ -63,13 +87,18 @@ def category_code(infraction_code: str) -> str:
     return f"x-multando.{slug}"
 
 
-def infraction_codes_for_prefix(prefix: str) -> list[str]:
+def legal_references(infraction_code: str, country_code: str | None) -> list[dict]:
+    if (country_code or "").upper() != "CO":
+        return []
+    return [dict(ref) for ref in LEGAL_REFERENCES_CO.get(infraction_code, [])]
+
+
+def infraction_codes_for_prefix(prefix: str, version: str = RDS_VERSION) -> list[str]:
     """Multando infraction codes whose RDS code matches a category prefix."""
     prefix = prefix.strip().rstrip(".")
-    all_codes = {**_LEGACY_INFRACTION_TO_RDS, **INFRACTION_TO_RDS}
     return [
         multando_code
-        for multando_code, rds_code in all_codes.items()
+        for multando_code, rds_code in _table(version).items()
         if rds_code == prefix or rds_code.startswith(prefix + ".")
     ]
 
